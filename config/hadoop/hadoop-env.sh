@@ -1,3 +1,4 @@
+# 本项目 Hadoop 守护进程运行环境与 JVM 堆内存上限配置（本地伪分布式单机限额）
 export JAVA_HOME="$BEHAVIOR_ROOT/var/tools/java11"
 export HADOOP_HEAPSIZE_MAX=256
 export HDFS_NAMENODE_OPTS="-Xmx256m"

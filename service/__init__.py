@@ -1,1 +1,1 @@
-"""Read-only, release-scoped application API."""
+"""面向已发布版本的只读应用 API 服务包。"""

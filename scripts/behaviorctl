@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
+# 项目编排命令行入口：加载本地开发环境后转交 Python 编排模块执行。
 set -euo pipefail
+
 source "$(dirname "$0")/dev-env.sh"
 cd "$BEHAVIOR_ROOT"
+
 exec "$BEHAVIOR_ROOT/.venv/bin/python" -m orchestration.cli "$@"
