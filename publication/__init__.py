@@ -1,1 +1,1 @@
-"""Offline scoring and atomic publication of complete analysis/model releases."""
+"""离线预测打分、原子版本发布、校准物化、备份恢复、保留清理与规模审计子包。"""

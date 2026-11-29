@@ -1,4 +1,4 @@
-"""Reference-protected retention planning and optional deletion execution."""
+"""基于引用保护的存储保留规划与可选清理执行模块。"""
 from datetime import timedelta
 import json
 from pathlib import Path, PurePosixPath
@@ -8,6 +8,15 @@ from orchestration.storage import Hdfs
 
 
 def protected_path(path, roots):
+    """判断给定绝对 POSIX 路径是否命中任一受保护根路径或其子路径。
+
+    Args:
+        path: 待检查的绝对路径字符串。
+        roots: 受保护根路径集合。
+
+    Returns:
+        若处于受保护范围内返回 True，否则返回 False。
+    """
     p = PurePosixPath(path)
     if not p.is_absolute() or '..' in p.parts:
         raise ManifestError('Unsafe retention path')
@@ -15,6 +24,7 @@ def protected_path(path, roots):
 
 
 def _entry_bytes(path):
+    """计算本地文件、符号链接或目录树的总字节数。"""
     p = Path(path)
     if not p.exists():
         return 0
@@ -24,10 +34,14 @@ def _entry_bytes(path):
 
 
 def _scan_hdfs_tmp(config, active_runs, protected, candidates, blocked):
+    """扫描项目 HDFS 根目录下的孤立临时文件并归类到待清理或受阻列表。"""
     hdfs_root = config['hdfs']['root']
     try:
         storage = Hdfs(config)
-        out = storage.command('-find', hdfs_root, '-name', '*.tmp').stdout.decode('utf-8', errors='replace')
+        out = storage.command('-find', hdfs_root, '-name', '*.tmp').stdout.decode(
+            'utf-8',
+            errors='replace',
+        )
     except Exception:
         return
     seen = {c['path'] for c in candidates} | {b['path'] for b in blocked}
@@ -46,16 +60,21 @@ def _scan_hdfs_tmp(config, active_runs, protected, candidates, blocked):
         if protected_path(path, protected):
             blocked.append(dict(path=path, kind='hdfs', reason='referenced or active'))
         else:
-            candidates.append(dict(path=path, kind='hdfs', reason='orphaned HDFS temporary'))
+            candidates.append(
+                dict(path=path, kind='hdfs', reason='orphaned HDFS temporary')
+            )
 
 
 def _scan_local_bloat(protected, model_runs, candidates, blocked):
+    """扫描本地临时恢复目录、规模验证产物、历史备份及已取代的 ML Epoch 产物。"""
     def add_local(path, reason):
         s = str(path)
         if protected_path(s, protected):
             blocked.append(dict(path=s, kind='local', reason='referenced or active'))
         else:
-            candidates.append(dict(path=s, kind='local', bytes=_entry_bytes(path), reason=reason))
+            candidates.append(
+                dict(path=s, kind='local', bytes=_entry_bytes(path), reason=reason)
+            )
 
     for subdir, reason in (
         ('var/recovery', 'orphaned recovery directory'),
@@ -98,21 +117,26 @@ def _scan_local_bloat(protected, model_runs, candidates, blocked):
                 if row.get('checkpoint_path'):
                     keep.add(Path(row['checkpoint_path']).resolve())
                 if row.get('best_epoch') is not None:
-                    keep.add((run_dir / f"epoch-{int(row['best_epoch']):02}-validation.npy").resolve())
+                    keep.add(
+                        (run_dir / f"epoch-{int(row['best_epoch']):02}-validation.npy").resolve()
+                    )
                 if row.get('status') in ('RUNNING', 'PENDING') and row.get('resume_path'):
                     keep.add(Path(row['resume_path']).resolve())
                 for pattern in ('epoch-*-resume.pt', 'epoch-*-state.pt', 'epoch-*-validation.npy'):
                     for item in sorted(run_dir.glob(pattern)):
                         if item.resolve() not in keep:
-                            candidates.append(dict(
-                                path=str(item),
-                                kind='local',
-                                bytes=item.stat().st_size,
-                                reason='superseded ML epoch artifact',
-                            ))
+                            candidates.append(
+                                dict(
+                                    path=str(item),
+                                    kind='local',
+                                    bytes=item.stat().st_size,
+                                    reason='superseded ML epoch artifact',
+                                )
+                            )
 
 
 def _execute_deletions(config, candidates):
+    """按候选列表执行本地与 HDFS 物理删除，并分别收集成功路径与错误信息。"""
     deleted = []
     errors = []
     storage = None
@@ -137,6 +161,17 @@ def _execute_deletions(config, candidates):
 
 
 def plan(db, config, apply=False, dry_run=True):
+    """构建引用保护根集合与可回收候选清单，并在显式授权时执行清理。
+
+    Args:
+        db: 数据库连接。
+        config: 项目运行配置字典。
+        apply: 是否实际执行删除，默认 False。
+        dry_run: 是否以演练模式运行，默认 True。
+
+    Returns:
+        包含受保护路径、候选清理项、受阻项与执行结果的规划报告字典。
+    """
     execute = bool(apply) or (not dry_run)
     protected = {config['source']['path']}
     candidates = []
@@ -146,8 +181,11 @@ def plan(db, config, apply=False, dry_run=True):
     with db.cursor() as q:
         q.execute('SELECT release_id FROM current_release WHERE singleton_id=1')
         current = q.fetchone()['release_id']
-        # Keep every READY/STAGING version, exceeding the minimum of current + previous READY.
-        q.execute("SELECT release_id,batch_id,experiment_id,manifest_json FROM data_release WHERE status IN ('READY','STAGING')")
+        # 保留所有 READY/STAGING 版本，高于“当前版本 + 上一个 READY 版本”的最低基线。
+        q.execute(
+            "SELECT release_id,batch_id,experiment_id,manifest_json "
+            "FROM data_release WHERE status IN ('READY','STAGING')"
+        )
         releases = q.fetchall()
         batches = {r['batch_id'] for r in releases}
         for r in releases:
@@ -161,14 +199,18 @@ def plan(db, config, apply=False, dry_run=True):
         for task in tasks:
             if task['status'] in ('RUNNING', 'PENDING'):
                 active_runs.add(task['run_id'])
-            if task['status'] in ('RUNNING', 'PENDING') or (task['status'] == 'SUCCEEDED' and task['batch_id'] in batches):
+            if task['status'] in ('RUNNING', 'PENDING') or (
+                task['status'] == 'SUCCEEDED' and task['batch_id'] in batches
+            ):
                 protected.add(task['output_path'])
                 protected.add(str(ROOT / 'var/production/runs' / task['run_id']))
-        # The unique source archive is always retained, even after a local-only backup.
+        # 即使存在本地备份，也始终保留唯一原始数据归档，绝不回收。
         q.execute('SELECT batch_id,manifest_path,source_sha256 FROM data_batch')
         sources = q.fetchall()
         for source in sources:
-            protected.add(config['hdfs']['root'] + '/raw/source_sha256=' + source['source_sha256'])
+            protected.add(
+                config['hdfs']['root'] + '/raw/source_sha256=' + source['source_sha256']
+            )
             if source['manifest_path']:
                 protected.add(str(PurePosixPath(source['manifest_path']).parent))
         q.execute('SELECT experiment_id,sample_manifest FROM experiment')
@@ -177,12 +219,19 @@ def plan(db, config, apply=False, dry_run=True):
             if exp['sample_manifest'].startswith('/'):
                 protected.add(str(PurePosixPath(exp['sample_manifest']).parent))
         try:
-            q.execute('SELECT model_run_id,status,checkpoint_path,resume_path,best_epoch FROM model_run')
+            q.execute(
+                'SELECT model_run_id,status,checkpoint_path,resume_path,best_epoch '
+                'FROM model_run'
+            )
             model_runs = q.fetchall()
         except Exception:
             model_runs = []
     for task in tasks:
-        if task['status'] != 'FAILED' or not task['finished_at'] or task['finished_at'] > now() - timedelta(days=7):
+        if (
+            task['status'] != 'FAILED'
+            or not task['finished_at']
+            or task['finished_at'] > now() - timedelta(days=7)
+        ):
             continue
         final = PurePosixPath(task['output_path'])
         temporary = str(final.parent / ('.' + task['run_id'] + '.tmp'))
@@ -191,7 +240,14 @@ def plan(db, config, apply=False, dry_run=True):
         if protected_path(temporary, protected):
             blocked.append(dict(path=temporary, kind='hdfs', reason='referenced or active'))
         else:
-            candidates.append(dict(path=temporary, kind='hdfs', run_id=task['run_id'], reason='failed temporary older than seven days'))
+            candidates.append(
+                dict(
+                    path=temporary,
+                    kind='hdfs',
+                    run_id=task['run_id'],
+                    reason='failed temporary older than seven days',
+                )
+            )
     _scan_hdfs_tmp(config, active_runs, protected, candidates, blocked)
     _scan_local_bloat(protected, model_runs, candidates, blocked)
     deleted = []
@@ -211,6 +267,9 @@ def plan(db, config, apply=False, dry_run=True):
         deleted=deleted,
         errors=errors,
         unique_source_reclaim_allowed=False,
-        policy='Keep all READY/STAGING dependencies; recheck live tasks and references before any future deletion.',
+        policy=(
+            'Keep all READY/STAGING dependencies; '
+            'recheck live tasks and references before any future deletion.'
+        ),
         observed_at=stamp(),
     )

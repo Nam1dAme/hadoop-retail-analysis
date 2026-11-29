@@ -1,17 +1,30 @@
+"""工作台七个业务视图页面的渲染逻辑，所有数据均通过只读 API 获取。"""
+
 import json
 import os
 import re
 import urllib.parse
+
 import streamlit as st
+
 from . import charts
 from .client import ApiFault
-from .components import section, metrics, number, ratio, filters, table, pagination, empty
+from .components import empty, filters, metrics, number, pagination, ratio, section, table
 
 BEHAVIORS = {'pv': '浏览', 'buy': '购买', 'cart': '加购', 'fav': '收藏'}
 NUMERIC_ID_RE = re.compile(r'^\d{1,20}$')
 
 
 def _validate_numeric_id(value, label):
+    """校验用户输入的商品/类目/用户编号是否为 1–20 位纯数字。
+
+    Args:
+        value: 原始输入框文本。
+        label: 字段中文名称，用于错误提示。
+
+    Returns:
+        去除首尾空白后的合法数字字符串；不合法时展示错误提示并返回 None。
+    """
     cleaned = value.strip()
     if not NUMERIC_ID_RE.fullmatch(cleaned):
         st.error(f'{label}须为 1 至 20 位纯数字。')
@@ -20,6 +33,7 @@ def _validate_numeric_id(value, label):
 
 
 def overview(api, release):
+    """渲染“行为总览”页面：核心规模指标、时间趋势折线与 24 小时活跃热力图。"""
     params = filters('overview')
     data = api.get('/overview', **params)['data']
     metrics(
@@ -33,14 +47,21 @@ def overview(api, release):
     left, right = st.columns([2.1, 1])
     with left, st.container(border=True, key='panel_trend'):
         section('行为随时间的变化', '购买为 buy 行为记录，不等同于订单数。')
-        granularity = st.selectbox('时间粒度', ['day', 'hour'], format_func=lambda v: '按日' if v == 'day' else '按小时')
+        granularity = st.selectbox(
+            '时间粒度',
+            ['day', 'hour'],
+            format_func=lambda v: '按日' if v == 'day' else '按小时',
+        )
         trend_rows = api.get('/trends', **params, granularity=granularity)['data']
+        # 复用按小时趋势结果，避免下方热力图重复请求同一接口。
         if granularity == 'hour':
             hourly_trends = trend_rows
         st.plotly_chart(charts.trends(trend_rows), use_container_width=True)
     with right, st.container(border=True, key='panel_overview_note'):
         section('如何阅读这些数据')
-        st.write('数据来自 2017 年历史用户行为日志。这里的变化描述该样本中的行为，不代表当前全站经营情况。')
+        st.write(
+            '数据来自 2017 年历史用户行为日志。这里的变化描述该样本中的行为，不代表当前全站经营情况。'
+        )
         st.write('独立用户按整个查询区间去重，不能把每日用户数直接相加。')
         st.write('浏览用户购买比例只表示两类行为都被记录，不代表先浏览后购买的顺序漏斗。')
     with st.container(border=True, key='panel_heat'):
@@ -51,10 +72,15 @@ def overview(api, release):
 
 
 def entities(api, release):
+    """渲染“商品与类目”页面：按行为类型的精确 TopK 分页排行与单实体每日趋势查询。"""
     params = filters('entities')
     a, b = st.columns(2)
     with a:
-        kind = st.selectbox('分析对象', ['ITEM', 'CATEGORY'], format_func=lambda v: '商品' if v == 'ITEM' else '类目')
+        kind = st.selectbox(
+            '分析对象',
+            ['ITEM', 'CATEGORY'],
+            format_func=lambda v: '商品' if v == 'ITEM' else '类目',
+        )
     with b:
         behavior = st.selectbox('排行依据', list(BEHAVIORS), format_func=BEHAVIORS.get)
     with st.container(border=True, key='panel_entities'):
@@ -84,7 +110,11 @@ def entities(api, release):
             st.session_state.pop('entity_detail', None)
             return
         try:
-            rows = api.get(f'/entities/{urllib.parse.quote(validated, safe="")}/trend', **params, entity_type=kind)['data']
+            rows = api.get(
+                f'/entities/{urllib.parse.quote(validated, safe="")}/trend',
+                **params,
+                entity_type=kind,
+            )['data']
         except ApiFault as fault:
             if fault.code in ('NOT_FOUND', 'INVALID_QUERY'):
                 st.warning(fault.message)
@@ -95,7 +125,11 @@ def entities(api, release):
             section('编号 ' + validated + ' 的每日行为')
             if rows:
                 st.plotly_chart(
-                    charts.lines(rows, 'date', [(k + '_count', BEHAVIORS[k], charts.COLORS[k]) for k in BEHAVIORS]),
+                    charts.lines(
+                        rows,
+                        'date',
+                        [(k + '_count', BEHAVIORS[k], charts.COLORS[k]) for k in BEHAVIORS],
+                    ),
                     use_container_width=True,
                 )
             else:
@@ -103,18 +137,33 @@ def entities(api, release):
 
 
 def activity(api, release):
+    """渲染“用户活跃”页面：每日活跃/首次观察趋势、次日复访指标及单用户活动明细。"""
     params = filters('activity')
     rows = api.get('/activity', **params)['data']
     with st.container(border=True, key='panel_activity'):
         section('活跃与首次观察', '首次观察仅指在本数据观察期第一次出现，不代表真实注册日期。')
         st.plotly_chart(
-            charts.lines(rows, 'date', [('active_users', '活跃用户', '#3159D6'), ('first_observed_users', '首次观察用户', '#16838B')]),
+            charts.lines(
+                rows,
+                'date',
+                [
+                    ('active_users', '活跃用户', '#3159D6'),
+                    ('first_observed_users', '首次观察用户', '#16838B'),
+                ],
+            ),
             use_container_width=True,
         )
     with st.container(border=True, key='panel_retention'):
         section('次日复访', '观察期最后一天没有可观察的次日，复访率留空。')
         st.plotly_chart(
-            charts.lines(rows, 'date', [('return_next_rate', '次日复访率', '#16838B'), ('pv_buy_ratio', '浏览用户购买比例', '#B66A16')]),
+            charts.lines(
+                rows,
+                'date',
+                [
+                    ('return_next_rate', '次日复访率', '#16838B'),
+                    ('pv_buy_ratio', '浏览用户购买比例', '#B66A16'),
+                ],
+            ),
             use_container_width=True,
         )
         table(
@@ -144,7 +193,10 @@ def activity(api, release):
             st.session_state.pop('active_user', None)
             return
         try:
-            user_rows = api.get(f'/users/{urllib.parse.quote(validated, safe="")}/activity', **params)['data']
+            user_rows = api.get(
+                f'/users/{urllib.parse.quote(validated, safe="")}/activity',
+                **params,
+            )['data']
         except ApiFault as fault:
             if fault.code in ('NOT_FOUND', 'INVALID_QUERY'):
                 st.warning(fault.message)
@@ -166,6 +218,7 @@ def activity(api, release):
 
 
 def predictions(api, release):
+    """渲染“行为预测”页面：支持历史测试集与未来未观察窗口的分数排行及单用户查询。"""
     mode = st.radio(
         '预测模式',
         ['TEST', 'FORECAST'],
@@ -173,7 +226,10 @@ def predictions(api, release):
         horizontal=True,
     )
     if mode == 'FORECAST':
-        st.info('使用 2017-12-02 至 12-04 零点前的行为，预测 2017-12-04 全天。未观察到目标日结果，不能据此计算准确率；这不是对当前日期的预测。')
+        st.info(
+            '使用 2017-12-02 至 12-04 零点前的行为，预测 2017-12-04 全天。'
+            '未观察到目标日结果，不能据此计算准确率；这不是对当前日期的预测。'
+        )
         model = release['selected_model_id']
     else:
         experiment = api.get('/experiments')['data']
@@ -204,7 +260,11 @@ def predictions(api, release):
                 api,
                 '/predictions',
                 'prediction_rows',
-                dict(mode=mode, model_run_id=model, user_id=st.session_state.get('prediction_user')),
+                dict(
+                    mode=mode,
+                    model_run_id=model,
+                    user_id=st.session_state.get('prediction_user'),
+                ),
                 {
                     'user_id': '用户 ID',
                     'score': '预测分数',
@@ -218,7 +278,9 @@ def predictions(api, release):
                 },
             )
         except ApiFault as fault:
-            if fault.code in ('NOT_FOUND', 'INVALID_QUERY') and st.session_state.get('prediction_user'):
+            if fault.code in ('NOT_FOUND', 'INVALID_QUERY') and st.session_state.get(
+                'prediction_user'
+            ):
                 st.warning(fault.message)
                 st.session_state.pop('prediction_user', None)
             else:
@@ -226,6 +288,7 @@ def predictions(api, release):
 
 
 def experiments(api, release):
+    """渲染“模型实验”页面：多算法对照、概率校准与混淆矩阵、训练曲线及硬件基准。"""
     data = api.get('/experiments')['data']
     models = data['models']
     st.caption('预测目标：过去 48 小时有活动的用户，未来 24 小时是否记录 buy。')
@@ -242,20 +305,44 @@ def experiments(api, release):
                 已选定=model['model_run_id'] == data['selected_model_id'],
             )
             for metric in model['metrics']:
-                if metric['cohort'] == 'ALL' and metric['name'] in ('ap', 'roc_auc', 'logloss', 'f1'):
+                if metric['cohort'] == 'ALL' and metric['name'] in (
+                    'ap',
+                    'roc_auc',
+                    'logloss',
+                    'f1',
+                ):
                     row[metric['split'] + ' ' + metric['name']] = metric['value']
             rows.append(row)
         table(rows)
         st.caption(data['selection_reason'])
-    selected_index = next((i for i, row in enumerate(models) if row['model_run_id'] == data['selected_model_id']), 0)
-    model = st.selectbox('查看实验详情', models, index=selected_index, format_func=lambda r: r['algorithm'])
+    selected_index = next(
+        (i for i, row in enumerate(models) if row['model_run_id'] == data['selected_model_id']),
+        0,
+    )
+    model = st.selectbox(
+        '查看实验详情',
+        models,
+        index=selected_index,
+        format_func=lambda r: r['algorithm'],
+    )
     with st.container(border=True, key='panel_calibration'):
-        section('预测分数与实际购买比例', '每个概率桶同时报告样本数；空桶不当作零购买率。测试结果只用于检查，不改变已固定阈值。')
-        split = st.selectbox('评价集合', ['VALIDATION', 'TEST'], format_func=lambda v: '验证集' if v == 'VALIDATION' else '测试集')
+        section(
+            '预测分数与实际购买比例',
+            '每个概率桶同时报告样本数；空桶不当作零购买率。测试结果只用于检查，不改变已固定阈值。',
+        )
+        split = st.selectbox(
+            '评价集合',
+            ['VALIDATION', 'TEST'],
+            format_func=lambda v: '验证集' if v == 'VALIDATION' else '测试集',
+        )
         cohort = st.selectbox(
             '用户人群',
             ['ALL', 'SEEN_TRAIN', 'UNSEEN_TRAIN'],
-            format_func=lambda v: {'ALL': '全部用户', 'SEEN_TRAIN': '训练时已出现', 'UNSEEN_TRAIN': '训练时未出现'}[v],
+            format_func=lambda v: {
+                'ALL': '全部用户',
+                'SEEN_TRAIN': '训练时已出现',
+                'UNSEEN_TRAIN': '训练时未出现',
+            }[v],
         )
         bins = model.get('calibration', {}).get(split, {}).get(cohort, [])
         if bins:
@@ -263,36 +350,83 @@ def experiments(api, release):
             with a:
                 st.plotly_chart(charts.calibration(bins), use_container_width=True)
             with b:
-                table(bins, {'start': '分数下界', 'end': '分数上界', 'count': '样本数', 'mean_score': '平均分数', 'observed_rate': '实际购买比例'})
+                table(
+                    bins,
+                    {
+                        'start': '分数下界',
+                        'end': '分数上界',
+                        'count': '样本数',
+                        'mean_score': '平均分数',
+                        'observed_rate': '实际购买比例',
+                    },
+                )
         else:
             empty('没有可展示的校准分桶', '发布时接入已封存的真实分桶结果；没有样本的人群留空。')
-        values = {m['name']: m['value'] for m in model['metrics'] if m['split'] == split and m['cohort'] == cohort}
+        values = {
+            m['name']: m['value']
+            for m in model['metrics']
+            if m['split'] == split and m['cohort'] == cohort
+        }
         if all(values.get(k) is not None for k in ('tp', 'fp', 'fn', 'tn')):
             table(
                 [
-                    {'实际情况': '没有购买', '预测没有购买': int(values['tn']), '预测购买': int(values['fp'])},
-                    {'实际情况': '有购买', '预测没有购买': int(values['fn']), '预测购买': int(values['tp'])},
+                    {
+                        '实际情况': '没有购买',
+                        '预测没有购买': int(values['tn']),
+                        '预测购买': int(values['fp']),
+                    },
+                    {
+                        '实际情况': '有购买',
+                        '预测没有购买': int(values['fn']),
+                        '预测购买': int(values['tp']),
+                    },
                 ]
             )
     with st.container(border=True, key='panel_training'):
-        section('训练过程', 'CONSTANT 没有可训练参数，因此没有训练曲线。' if model['algorithm'] == 'CONSTANT' else '当前模型每一轮训练与验证的实测结果。')
+        section(
+            '训练过程',
+            'CONSTANT 没有可训练参数，因此没有训练曲线。'
+            if model['algorithm'] == 'CONSTANT'
+            else '当前模型每一轮训练与验证的实测结果。',
+        )
         if model['history']:
             a, b = st.columns(2)
             with a:
                 st.plotly_chart(
-                    charts.lines(model['history'], 'epoch', [('train_loss', '训练损失', '#3159D6'), ('validation_logloss', '验证损失', '#16838B')]),
+                    charts.lines(
+                        model['history'],
+                        'epoch',
+                        [
+                            ('train_loss', '训练损失', '#3159D6'),
+                            ('validation_logloss', '验证损失', '#16838B'),
+                        ],
+                    ),
                     use_container_width=True,
                 )
             with b:
-                st.plotly_chart(charts.lines(model['history'], 'epoch', [('validation_ap', '验证 AP', '#3159D6')]), use_container_width=True)
+                st.plotly_chart(
+                    charts.lines(
+                        model['history'],
+                        'epoch',
+                        [('validation_ap', '验证 AP', '#3159D6')],
+                    ),
+                    use_container_width=True,
+                )
         else:
             empty('固定分数基线', '所有用户使用训练集购买正例率作为分数，不进行参数训练。')
     with st.container(border=True, key='panel_model_resources'):
-        section('资源与公平速度对照', 'GRU 的 FP32 CPU/GPU 对照与当前模型的正式训练分别记录。GPU 更慢也如实展示。')
+        section(
+            '资源与公平速度对照',
+            'GRU 的 FP32 CPU/GPU 对照与当前模型的正式训练分别记录。GPU 更慢也如实展示。',
+        )
         metrics(
             [
                 ('训练耗时', f"{float(model['training_seconds'] or 0):,.1f} 秒", '包含训练与验证'),
-                ('显存分配峰值', f"{float(model['peak_allocated_mib'] or 0):,.1f} MiB", '不等于整张显卡占用'),
+                (
+                    '显存分配峰值',
+                    f"{float(model['peak_allocated_mib'] or 0):,.1f} MiB",
+                    '不等于整张显卡占用',
+                ),
                 ('进程 RSS 峰值', f"{float(model['rss_mib'] or 0):,.1f} MiB", '本进程测量'),
             ]
         )
@@ -327,6 +461,7 @@ def experiments(api, release):
 
 
 def quality(api, release):
+    """渲染“数据质量与任务”页面：批次清洗审计指标与 YARN/控制面作业证据。"""
     data = api.get('/quality')['data']
     metrics(
         [
@@ -343,7 +478,10 @@ def quality(api, release):
         st.warning('来源许可文字与链接仍有差异；当前用于本地研究，不对外分发原始数据。')
         table(data['metrics'], {'name': '检查项', 'dimension': '维度', 'value_count': '数量'})
     with st.container(border=True, key='panel_jobs'):
-        section('Hadoop 与控制任务', '带 application ID 的行是真实 YARN 作业；其他行为是控制、审计或导出阶段。')
+        section(
+            'Hadoop 与控制任务',
+            '带 application ID 的行是真实 YARN 作业；其他行为是控制、审计或导出阶段。',
+        )
         rows = pagination(
             api,
             '/tasks',
@@ -364,18 +502,33 @@ def quality(api, release):
         applications = [r for r in rows if r['application_id']]
         if applications:
             with st.expander('查看 YARN 作业证据'):
-                task = st.selectbox('作业', applications, format_func=lambda r: r['stage'] + ' / ' + r['application_id'])
+                task = st.selectbox(
+                    '作业',
+                    applications,
+                    format_func=lambda r: r['stage'] + ' / ' + r['application_id'],
+                )
                 if task.get('performance'):
                     st.json(task['performance'])
                 yarn_base = os.environ.get('BEHAVIOR_YARN_UI_URL', '').rstrip('/')
                 if yarn_base:
-                    st.link_button('打开 YARN 应用详情', f"{yarn_base}/cluster/app/{urllib.parse.quote(task['application_id'], safe='')}")
+                    st.link_button(
+                        '打开 YARN 应用详情',
+                        f"{yarn_base}/cluster/app/"
+                        f"{urllib.parse.quote(task['application_id'], safe='')}",
+                    )
                 else:
-                    st.caption(f"YARN 应用编号：{task['application_id']}（可设置环境变量 BEHAVIOR_YARN_UI_URL 启用详情链接）")
-        st.caption('HDFS 负责归档；YARN 管理作业资源；MapReduce 负责清洗、统计和时间样本。GPU 训练由独立 PyTorch 进程执行。')
+                    st.caption(
+                        f"YARN 应用编号：{task['application_id']}"
+                        f'（可设置环境变量 BEHAVIOR_YARN_UI_URL 启用详情链接）'
+                    )
+        st.caption(
+            'HDFS 负责归档；YARN 管理作业资源；MapReduce 负责清洗、统计和时间样本。'
+            'GPU 训练由独立 PyTorch 进程执行。'
+        )
 
 
 def versions(api, release):
+    """渲染“版本与方法”页面：已发布版本清单、实验方法边界说明与 JSON 汇总报告导出。"""
     with st.container(border=True, key='panel_versions'):
         section('数据版本', '一次查询固定在同一个完整版本；需要时可切换到当前版本。')
         pagination(
@@ -383,16 +536,43 @@ def versions(api, release):
             '/releases',
             'release_rows',
             {},
-            {'release_id': '版本', 'published_at': '发布时间', 'selected_model_id': '选定模型', 'is_current': '当前版本', 'status': '状态'},
+            {
+                'release_id': '版本',
+                'published_at': '发布时间',
+                'selected_model_id': '选定模型',
+                'is_current': '当前版本',
+                'status': '状态',
+            },
         )
     with st.container(border=True, key='panel_method'):
         section('范围与方法')
-        st.write('观察期：北京时间 2017-11-25 至 2017-12-04，结束边界不包含在内。数据为抽样历史日志，不代表全站或长期情况。')
-        st.write('训练集：11-27 至 11-30；验证集：12-01；测试集：12-02。每个样本使用前 48 小时行为，观察随后 24 小时是否购买。')
-        st.write('没有金额、订单号、商品名称或曝光信息，不能计算 GMV、客单价或真实曝光点击率。用户可跨日期出现，这里检验时间泛化，另报告是否在训练集中出现。')
-        st.write('当前为单机伪分布式，HDFS 副本 1，不提供硬件故障高可用。当前没有独立备份介质；本地恢复演练与磁盘故障保护分别验收。')
+        st.write(
+            '观察期：北京时间 2017-11-25 至 2017-12-04，结束边界不包含在内。'
+            '数据为抽样历史日志，不代表全站或长期情况。'
+        )
+        st.write(
+            '训练集：11-27 至 11-30；验证集：12-01；测试集：12-02。'
+            '每个样本使用前 48 小时行为，观察随后 24 小时是否购买。'
+        )
+        st.write(
+            '没有金额、订单号、商品名称或曝光信息，不能计算 GMV、客单价或真实曝光点击率。'
+            '用户可跨日期出现，这里检验时间泛化，另报告是否在训练集中出现。'
+        )
+        st.write(
+            '当前为单机伪分布式，HDFS 副本 1，不提供硬件故障高可用。'
+            '当前没有独立备份介质；本地恢复演练与磁盘故障保护分别验收。'
+        )
     if st.button('生成汇总报告'):
-        st.session_state['summary_report'] = json.dumps(api.get('/reports/summary')['data'], ensure_ascii=False, indent=2)
+        st.session_state['summary_report'] = json.dumps(
+            api.get('/reports/summary')['data'],
+            ensure_ascii=False,
+            indent=2,
+        )
     report_json = st.session_state.get('summary_report')
     if report_json:
-        st.download_button('下载汇总报告', report_json, file_name='behavior-summary.json', mime='application/json')
+        st.download_button(
+            '下载汇总报告',
+            report_json,
+            file_name='behavior-summary.json',
+            mime='application/json',
+        )

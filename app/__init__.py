@@ -1,1 +1,1 @@
-"""Behavior Analytics workbench, retaining the original project's visual language."""
+"""电商用户行为分析与预测 Streamlit 前端工作台包。"""
